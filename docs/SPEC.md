@@ -44,4 +44,8 @@ Satu tempat untuk generate/edit gambar kebutuhan konten Teman Seller, bisa dipak
 OAuth connector Claude.ai, mask editor, antrean/penjadwalan, upload otomatis ke Drive.
 
 ## Pengujian
-`npm test`: 17 tes dengan server kenari tiruan (auth, harga, penamaan, ambang, budget, error 200, edits multipart, MCP end-to-end, path traversal, tautan bertanda tangan, retensi dan sweep, login/cookie/CSRF/penguncian, batas harian-mingguan-bulanan, ledger). Belum diuji ke API kenari asli karena API key belum tersedia di sesi ini.
+`npm test`: 41 tes (30 di `test/app.test.js`, 11 di `test/media.test.js`) dengan server kenari tiruan (auth, harga, penamaan, ambang, budget, error 200, edits multipart, MCP end-to-end, path traversal, tautan bertanda tangan, retensi dan sweep, login/cookie/CSRF/penguncian, batas harian-mingguan-bulanan, ledger). Belum diuji ke API kenari asli karena API key belum tersedia di sesi ini.
+
+
+## Suara dan video (v0.2, fondasi)
+Lihat `docs/SUARA-VIDEO.md`: arsitektur, aturan biaya (reservasi + pengembalian untuk video), asumsi API kenari yang belum diverifikasi, dan langkah berikutnya.

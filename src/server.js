@@ -68,6 +68,7 @@ export function createApp() {
   });
   app.post('/auth/login', async (req, res) => {
     if (!loginEnabled()) return res.status(404).json({ error: 'Login web tidak diaktifkan (ADMIN_PASSWORD kosong)' });
+    for (const [ip, r] of fails) if (r.until && r.until < Date.now()) fails.delete(ip); // buang kunci yang sudah lewat agar peta tidak membengkak
     const rec = fails.get(req.ip) || { n: 0, until: 0 };
     if (rec.until > Date.now()) return res.status(429).json({ error: `Terlalu banyak percobaan. Coba lagi dalam ${Math.ceil((rec.until - Date.now()) / 60000)} menit.` });
     if (!checkCredentials(req.body?.user, req.body?.password)) {
@@ -154,14 +155,38 @@ export function createApp() {
     } catch (e) { e.status = e.status || 400; next(e); }
   });
   api.get('/logs', (req, res) => res.json(log.recent({ limit: Number(req.query.limit) || 100, onlyIssues: req.query.issues === '1' })));
+  // ?kind=image (default) | speech | video
   api.get('/models', async (req, res, next) => {
-    try { res.json(await kenari.listImageModels({ force: req.query.refresh === '1' })); } catch (e) { next(e); }
+    try {
+      const force = req.query.refresh === '1';
+      const kind = req.query.kind || 'image';
+      if (!['image', 'speech', 'video'].includes(kind)) return res.status(400).json({ error: 'kind harus image, speech, atau video' });
+      res.json(kind === 'image' ? await kenari.listImageModels({ force }) : await kenari.listMediaModels(kind, { force }));
+    } catch (e) { next(e); }
   });
   api.get('/estimate', async (req, res, next) => {
-    try { res.json(await service.estimate({ model: req.query.model, n: req.query.n, client: req.query.client })); } catch (e) { next(e); }
+    try {
+      const { kind = 'image', model, n, client, chars, seconds } = req.query;
+      if (kind === 'speech' || kind === 'video') return res.json(await service.estimateMedia({ kind, model, chars: Number(chars) || 0, seconds: Number(seconds) || 0, client }));
+      res.json(await service.estimate({ model, n, client }));
+    } catch (e) { next(e); }
   });
   api.post('/generate', async (req, res, next) => {
     try { res.json(await service.generateImages({ ...req.body, useStyle: req.body.useStyle ?? true, source: 'web' })); } catch (e) { next(e); }
+  });
+  // Suara (TTS): sinkron, hasilnya satu file audio di galeri (kind=audio).
+  api.post('/speech', async (req, res, next) => {
+    try { res.json(await service.generateSpeech({ ...req.body, source: 'web' })); } catch (e) { next(e); }
+  });
+  // Video: asinkron. Mengembalikan job (202); cek lewat GET /api/jobs/:id sampai status done/failed.
+  api.post('/video', async (req, res, next) => {
+    try { res.status(202).json(await service.createVideoJob({ ...req.body, source: 'web' })); } catch (e) { next(e); }
+  });
+  api.get('/jobs', async (req, res, next) => {
+    try { res.json(await service.listJobs({ status: req.query.status, limit: Number(req.query.limit) || 50 })); } catch (e) { next(e); }
+  });
+  api.get('/jobs/:id', async (req, res, next) => {
+    try { const j = await service.getJob(req.params.id); j ? res.json(j) : res.status(404).json({ error: 'Job tidak ada' }); } catch (e) { next(e); }
   });
   api.post('/edit', async (req, res, next) => {
     try {
@@ -169,7 +194,7 @@ export function createApp() {
       let source;
       if (sourceId) {
         const e = await store.getImage(sourceId);
-        if (!e) return res.status(404).json({ error: 'Gambar sumber tidak ada' });
+        if (!e || e.mediaKind !== 'image') return res.status(404).json({ error: 'Gambar sumber tidak ada' });
         source = { buffer: await store.readImageFile(e.file), mime: e.mime };
       } else if (imageBase64) {
         const buffer = Buffer.from(imageBase64.replace(/^data:[^,]+,/, ''), 'base64');
@@ -179,7 +204,7 @@ export function createApp() {
     } catch (e) { next(e); }
   });
   api.get('/gallery', async (req, res, next) => {
-    try { res.json(await store.listImages({ limit: Number(req.query.limit) || 60, query: req.query.q, client: req.query.client === undefined ? undefined : req.query.client === '-' ? '' : String(req.query.client) })); } catch (e) { next(e); }
+    try { res.json(await store.listImages({ limit: Number(req.query.limit) || 60, query: req.query.q, mediaKind: ['audio', 'video', 'all'].includes(req.query.kind) ? req.query.kind : 'image', client: req.query.client === undefined ? undefined : req.query.client === '-' ? '' : String(req.query.client) })); } catch (e) { next(e); }
   });
   api.put('/gallery/:id/keep', async (req, res, next) => {
     try { const e = await store.setKeep(req.params.id, req.body?.keep !== false); e ? res.json(e) : res.status(404).json({ error: 'Gambar tidak ada atau sudah dihapus' }); } catch (e) { next(e); }
@@ -244,6 +269,7 @@ export function createApp() {
 if (process.argv[1] === import.meta.filename) {
   await store.init();
   store.startSweeper();
+  service.startJobWorker();
   if (config.host !== '127.0.0.1' && config.host !== 'localhost') {
     const missing = [];
     if (!config.accessToken) missing.push('ACCESS_TOKEN (untuk Claude/MCP)');

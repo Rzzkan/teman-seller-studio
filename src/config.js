@@ -34,4 +34,12 @@ export const config = {
   // Kebijakan Owner: gambar bersifat sementara, dihapus permanen setelah RETENTION_DAYS.
   retentionDays: num(process.env.RETENTION_DAYS, 7),
   signingSecret: process.env.SIGNING_SECRET || '',
+  // ---- Suara (TTS) dan video. BELUM diverifikasi ke API kenari asli: path dan nama endpoint bisa diubah lewat env. ----
+  kenariSpeechPath: process.env.KENARI_SPEECH_PATH || '/audio/speech', // kompatibel OpenAI: POST {base}/audio/speech
+  kenariVideoPath: process.env.KENARI_VIDEO_PATH || '/videos/generations', // POST membuat job, GET {path}/{id} mengecek status
+  // Nama `endpoints` di GET /v1/models yang dianggap model suara / video (dipisah koma).
+  speechEndpoints: (process.env.KENARI_SPEECH_ENDPOINTS || 'audio.speech,speech,audio,tts').split(',').map((x) => x.trim()).filter(Boolean),
+  videoEndpoints: (process.env.KENARI_VIDEO_ENDPOINTS || 'videos,video').split(',').map((x) => x.trim()).filter(Boolean),
+  videoPollMs: num(process.env.VIDEO_POLL_MS, 10000),
+  videoJobTimeoutMs: num(process.env.VIDEO_JOB_TIMEOUT_MS, 30 * 60 * 1000),
 };

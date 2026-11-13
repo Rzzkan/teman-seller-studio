@@ -590,6 +590,103 @@
    ],
    "reasoning_toggle": false,
    "sunset_at": null
+  },
+  {
+   "id": "tts-test",
+   "name": "TTS Test (sintetis untuk tes)",
+   "object": "model",
+   "owned_by": "test",
+   "endpoints": [
+    "audio.speech"
+   ],
+   "modalities": {
+    "input": [
+     "text"
+    ],
+    "output": [
+     "audio"
+    ]
+   },
+   "pricing": {
+    "free": false,
+    "currency": "IDR"
+   },
+   "pricing_lines": [
+    {
+     "endpoint": "audio.speech",
+     "micro_idr": 15000000,
+     "unit": "1k_chars",
+     "variant": null,
+     "billable": "input_chars"
+    }
+   ],
+   "voices": [
+    "suara-a",
+    "suara-b"
+   ],
+   "sunset_at": null
+  },
+  {
+   "id": "video-test",
+   "name": "Video Test (sintetis untuk tes)",
+   "object": "model",
+   "owned_by": "test",
+   "endpoints": [
+    "videos"
+   ],
+   "modalities": {
+    "input": [
+     "text",
+     "image"
+    ],
+    "output": [
+     "video"
+    ]
+   },
+   "pricing": {
+    "free": false,
+    "currency": "IDR"
+   },
+   "pricing_lines": [
+    {
+     "endpoint": "videos",
+     "micro_idr": 10000000,
+     "unit": "second",
+     "variant": null,
+     "billable": "output_video"
+    }
+   ],
+   "sunset_at": null
+  },
+  {
+   "id": "video-misterius",
+   "name": "Video satuan tak dikenal",
+   "object": "model",
+   "owned_by": "test",
+   "endpoints": [
+    "videos"
+   ],
+   "modalities": {
+    "input": [
+     "text"
+    ],
+    "output": [
+     "video"
+    ]
+   },
+   "pricing": {
+    "free": false,
+    "currency": "IDR"
+   },
+   "pricing_lines": [
+    {
+     "endpoint": "videos",
+     "micro_idr": 10000000,
+     "unit": "bulan",
+     "variant": null
+    }
+   ],
+   "sunset_at": null
   }
  ],
  "object": "list"

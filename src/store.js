@@ -8,7 +8,14 @@ const imagesDir = () => join(config.dataDir, 'images');
 const indexFile = () => join(config.dataDir, 'index.json');
 const ledgerFile = () => join(config.dataDir, 'ledger.jsonl');
 
-const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+const EXT = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp',
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/aac': 'aac', 'audio/mp4': 'm4a',
+  'video/mp4': 'mp4', 'video/webm': 'webm',
+};
+// Jenis media: 'image' | 'audio' | 'video'. Entri lama tanpa mediaKind dianggap gambar.
+export const kindOfMime = (mime) => (String(mime).startsWith('audio/') ? 'audio' : String(mime).startsWith('video/') ? 'video' : 'image');
+const DEFAULT_ROLE = { image: 'Kenzo', audio: 'Alya', video: 'Kenzo' };
 
 // Tanggal WIB (Asia/Jakarta) dalam format YYYY-MM-DD.
 export function wibDate(d = new Date()) {
@@ -85,6 +92,14 @@ export async function usageByClient() {
   return [...out.values()].sort((a, b) => b.month - a.month);
 }
 
+/** Tambah baris buku biaya tanpa menyimpan media (mis. reservasi biaya video, atau pengembalian biaya jika job gagal: costIdr negatif). */
+export function addLedger({ costIdr, model, client = '', batch, note }) {
+  return locked(async () => {
+    await ensureLedger();
+    await appendFile(ledgerFile(), JSON.stringify({ at: new Date().toISOString(), date: wibDate(), costIdr, model, batch, client: client || '', ...(note ? { note } : {}) }) + '\n');
+  });
+}
+
 export async function init() {
   await mkdir(imagesDir(), { recursive: true });
 }
@@ -96,7 +111,8 @@ export function saveBatch({ images, meta }) {
     await ensureLedger(); // backfill dari index lama sebelum entri baru ditambahkan
     const entries = await readIndex();
     const date = wibDate();
-    const role = slugify(meta.role || 'Kenzo', 20);
+    const mediaKind = meta.mediaKind || kindOfMime(images[0]?.mime);
+    const role = slugify(meta.role || DEFAULT_ROLE[mediaKind] || 'Kenzo', 20);
     const title = slugify(meta.title || meta.prompt);
     const prefix = `${date}_${role}_${title}`;
     let version = 1;
@@ -114,6 +130,9 @@ export function saveBatch({ images, meta }) {
         expiresAt: new Date(Date.now() + config.retentionDays * 86400000).toISOString(),
         date,
         kind: meta.kind,
+        mediaKind,
+        ...(meta.voice ? { voice: meta.voice } : {}),
+        ...(meta.durationSec ? { durationSec: meta.durationSec } : {}),
         model: meta.model,
         prompt: meta.prompt,
         finalPrompt: meta.finalPrompt,
@@ -131,7 +150,7 @@ export function saveBatch({ images, meta }) {
       saved.push(entry);
     }
     await writeIndex(entries);
-    if (meta.costIdr > 0) await appendFile(ledgerFile(), JSON.stringify({ at: new Date().toISOString(), date, costIdr: meta.costIdr, model: meta.model, batch: `${prefix}_v${version}`, client: meta.client || '' }) + '\n');
+    if (meta.costIdr > 0 && meta.ledger !== false) await appendFile(ledgerFile(), JSON.stringify({ at: new Date().toISOString(), date, costIdr: meta.costIdr, model: meta.model, batch: `${prefix}_v${version}`, client: meta.client || '' }) + '\n');
     return saved;
   });
 }
@@ -139,7 +158,7 @@ export function saveBatch({ images, meta }) {
 const expiryOf = (e) => new Date(e.expiresAt || new Date(e.createdAt).getTime() + config.retentionDays * 86400000);
 // Gambar bertanda "simpan" (keep) tidak ikut retensi: expiresAt null, tidak pernah disapu.
 export const isExpired = (e, now = Date.now()) => !e.keep && expiryOf(e).getTime() <= now;
-export const withExpiry = (e) => ({ ...e, client: e.client || '', keep: Boolean(e.keep), expiresAt: e.keep ? null : expiryOf(e).toISOString() });
+export const withExpiry = (e) => ({ ...e, mediaKind: e.mediaKind || 'image', client: e.client || '', keep: Boolean(e.keep), expiresAt: e.keep ? null : expiryOf(e).toISOString() });
 
 /** Tandai/lepas tanda simpan: hasil final klien yang perlu bertahan lebih dari masa retensi. */
 export function setKeep(id, keep) {
@@ -155,8 +174,10 @@ export function setKeep(id, keep) {
 }
 
 // client: undefined = semua; '' = hanya Teman Seller; 'Toko A' = hanya klien itu.
-export async function listImages({ limit = 50, query, client } = {}) {
+// mediaKind: 'image' (default, supaya galeri gambar lama tidak berubah) | 'audio' | 'video' | 'all'.
+export async function listImages({ limit = 50, query, client, mediaKind = 'image' } = {}) {
   let entries = (await readIndex()).filter((e) => !isExpired(e)).map(withExpiry).reverse();
+  if (mediaKind !== 'all') entries = entries.filter((e) => e.mediaKind === mediaKind);
   if (client !== undefined) entries = entries.filter((e) => sameClient(e.client, client));
   if (query) {
     const q = query.toLowerCase();

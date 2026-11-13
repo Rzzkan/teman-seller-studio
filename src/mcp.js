@@ -50,7 +50,7 @@ const common = {
 };
 
 export function buildMcpServer() {
-  const server = new McpServer({ name: 'teman-seller-studio', version: '0.1.0' });
+  const server = new McpServer({ name: 'teman-seller-studio', version: '0.2.0' });
 
   server.registerTool(
     'list_image_models',
@@ -103,7 +103,7 @@ export function buildMcpServer() {
       let source;
       if (a.source_id) {
         const e = await store.getImage(a.source_id);
-        if (!e) throw new Error(`source_id ${a.source_id} tidak ada di galeri`);
+        if (!e || e.mediaKind !== 'image') throw new Error(`source_id ${a.source_id} bukan gambar di galeri`);
         source = { buffer: await store.readImageFile(e.file), mime: e.mime };
       } else if (a.image_base64) {
         const buffer = Buffer.from(a.image_base64.replace(/^data:[^,]+,/, ''), 'base64');
@@ -113,14 +113,88 @@ export function buildMcpServer() {
     }),
   );
 
+  // ---- Suara (TTS) dan video. Keduanya mengeluarkan uang: aturan budget/persetujuan sama dengan gambar. ----
+  const priceText = (p) => (!p ? 'harga ?' : p.free ? 'gratis' : `Rp${p.idr} ${p.unit}`);
+  const listMedia = (kind, label) => wrap(async () => {
+    const models = await kenari.listMediaModels(kind, { force: true });
+    return { content: [text(models.length ? models.map((m) => `${m.id} | ${m.name} | ${priceText(m.price)}${m.voices.length ? ' | suara: ' + m.voices.join(', ') : ''}`).join('\n') : `Kenari belum menampilkan model ${label}. Nama endpoint model dicocokkan lewat KENARI_${kind.toUpperCase()}_ENDPOINTS.`)] };
+  });
+  server.registerTool('list_speech_models', { description: 'Daftar model suara (text-to-speech) kenari.id beserta harga dan satuannya.', inputSchema: {} }, listMedia('speech', 'suara'));
+  server.registerTool('list_video_models', { description: 'Daftar model generate video kenari.id beserta harga dan satuannya.', inputSchema: {} }, listMedia('video', 'video'));
+
+  server.registerTool(
+    'generate_speech',
+    {
+      description: 'Ubah teks menjadi suara (TTS). Hasil berupa file audio di galeri Studio (id + URL). Mengeluarkan uang; jika biaya melewati ambang butuh persetujuan Owner (approved=true). Tulis naskah sudah dalam bentuk lisan (angka, singkatan, dan jeda sudah dieja/diberi tanda baca) supaya hasilnya natural.',
+      inputSchema: {
+        text: z.string().min(1).describe('Naskah yang dibacakan.'),
+        model: z.string().optional().describe('ID model suara. Default diatur Owner di Dashboard. Lihat list_speech_models.'),
+        voice: z.string().max(60).optional().describe('ID suara/voice model.'),
+        format: z.enum(['mp3', 'wav', 'opus', 'aac', 'flac']).optional().describe('Default mp3.'),
+        speed: z.number().min(0.25).max(4).optional(),
+        instructions: z.string().max(500).optional().describe('Arahan gaya baca (jika model mendukung), mis. "ramah, tempo santai".'),
+        title: common.title, role: common.role, client: common.client, approved: common.approved,
+        return_audio: z.boolean().optional().describe('Sertakan audio base64 di respons (default false, hemat konteks).'),
+      },
+    },
+    wrap(async (a) => {
+      const res = await service.generateSpeech({ ...a, source: 'mcp' });
+      const e = res.images[0];
+      const content = [text(`Selesai: suara ${res.modelUsed}, ${e.voice ? 'voice ' + e.voice + ', ' : ''}biaya Rp${res.costIdr}.\n- ${e.id} | ${e.file} | ${baseUrl()}/files/${encodeURIComponent(e.file)}\nTersimpan di galeri (kind=audio): ${baseUrl()}`)];
+      if (a.return_audio) content.push({ type: 'audio', data: (await store.readImageFile(e.file)).toString('base64'), mimeType: e.mime });
+      return { content };
+    }),
+  );
+
+  server.registerTool(
+    'generate_video',
+    {
+      description: 'Mulai generate video dari teks (atau dari gambar galeri sebagai frame awal). Asinkron: mengembalikan job_id, lalu panggil get_video_job sampai selesai. Mengeluarkan uang (dihitung per durasi), biaya direservasi saat job dibuat dan dikembalikan jika gagal. Butuh approved=true setelah Owner menyetujui bila melewati ambang.',
+      inputSchema: {
+        prompt: z.string().min(3).describe('Deskripsi video: subjek, gerakan kamera, suasana.'),
+        model: z.string().optional().describe('ID model video. Default diatur Owner. Lihat list_video_models.'),
+        seconds: z.number().int().min(1).max(60).optional().describe('Durasi detik (default 5; batas dari pengaturan Owner).'),
+        size: z.string().optional().describe('Petunjuk ukuran/rasio, mis. 720x1280 (vertikal) atau 1280x720.'),
+        image_id: z.string().optional().describe('ID gambar di galeri sebagai frame awal (image-to-video).'),
+        title: common.title, role: common.role, client: common.client, approved: common.approved,
+      },
+    },
+    wrap(async (a) => {
+      const job = await service.createVideoJob({ ...a, imageId: a.image_id, source: 'mcp' });
+      return { content: [text(`Job video ${job.id} ${job.status === 'done' ? 'selesai' : 'berjalan'} (${job.model}, ${job.seconds} dtk, biaya Rp${job.costIdr}).${job.mediaId ? `\nHasil: ${job.mediaId} | ${job.file} | ${baseUrl()}/files/${encodeURIComponent(job.file)}` : '\nCek dengan get_video_job (biasanya butuh beberapa menit).'}`)] };
+    }),
+  );
+
+  server.registerTool(
+    'get_video_job',
+    {
+      description: 'Cek status job video. Jika selesai, video tersimpan di galeri dan id/URL-nya ditampilkan. wait_seconds menunggu sebentar (maks 25) sebelum mengembalikan status. Tanpa job_id = daftar job terbaru.',
+      inputSchema: { job_id: z.string().optional(), wait_seconds: z.number().int().min(0).max(25).optional() },
+    },
+    wrap(async ({ job_id, wait_seconds }) => {
+      if (!job_id) {
+        const rows = await service.listJobs({ limit: 15 });
+        return { content: [text(rows.length ? rows.map((j) => `${j.id} | ${j.status} | ${j.model} | ${j.seconds} dtk | Rp${j.costIdr} | ${j.createdAt.slice(0, 16).replace('T', ' ')} UTC${j.file ? ' | ' + j.file : ''}${j.error ? ' | ' + j.error : ''}`).join('\n') : 'Belum ada job video.')] };
+      }
+      let job = await service.getJob(job_id);
+      for (let waited = 0; job && job.status === 'running' && waited < (wait_seconds ?? 0); waited += 5) {
+        await new Promise((r) => setTimeout(r, 5000));
+        job = await service.getJob(job_id);
+      }
+      if (!job) throw new Error('job_id tidak ditemukan');
+      const line = job.status === 'done' ? `Selesai: ${job.mediaId} | ${job.file} | ${baseUrl()}/files/${encodeURIComponent(job.file)}` : job.status === 'failed' ? `Gagal: ${job.error}${job.refunded ? ' (biaya dikembalikan)' : ''}` : 'Masih diproses. Coba lagi beberapa saat.';
+      return { content: [text(`Job ${job.id} | ${job.status} | ${job.model} | ${job.seconds} dtk | Rp${job.costIdr}\n${line}`)] };
+    }),
+  );
+
   server.registerTool(
     'list_gallery',
     {
-      description: 'Lihat gambar yang sudah dibuat (terbaru dulu). Bisa dicari lewat kata kunci.',
-      inputSchema: { query: z.string().optional(), limit: z.number().int().min(1).max(100).optional(), client: z.string().max(60).optional().describe('Filter satu klien. Kosong = semua gambar. Isi "-" untuk hanya milik Teman Seller sendiri.') },
+      description: 'Lihat media yang sudah dibuat (terbaru dulu): gambar secara default, atau kind=audio/video/all. Bisa dicari lewat kata kunci.',
+      inputSchema: { query: z.string().optional(), limit: z.number().int().min(1).max(100).optional(), kind: z.enum(['image', 'audio', 'video', 'all']).optional().describe('Jenis media. Default image (gambar).'), client: z.string().max(60).optional().describe('Filter satu klien. Kosong = semua gambar. Isi "-" untuk hanya milik Teman Seller sendiri.') },
     },
-    wrap(async ({ query, limit, client }) => {
-      const items = await store.listImages({ query, limit: limit ?? 20, client: client === undefined ? undefined : client === '-' ? '' : client });
+    wrap(async ({ query, limit, kind, client }) => {
+      const items = await store.listImages({ query, limit: limit ?? 20, mediaKind: kind ?? 'image', client: client === undefined ? undefined : client === '-' ? '' : client });
       return { content: [text(items.length ? items.map((e) => `${e.id} | ${e.file} | ${e.client ? 'klien: ' + e.client : 'Teman Seller'} | ${e.model} | Rp${e.costIdr} | ${e.keep ? 'DISIMPAN (tidak dihapus otomatis)' : 'dihapus ' + e.expiresAt.slice(0, 10)} | ${(e.prompt || '').slice(0, 80)}`).join('\n') : 'Galeri kosong.')] };
     }),
   );
@@ -131,6 +205,7 @@ export function buildMcpServer() {
     wrap(async ({ id }) => {
       const e = await store.getImage(id);
       if (!e) throw new Error('id tidak ditemukan');
+      if (e.mediaKind !== 'image') return { content: [text(`${e.file} (${e.mediaKind})\n${e.client ? 'Klien: ' + e.client + '\n' : ''}${e.mediaKind === 'audio' ? 'Naskah' : 'Prompt'}: ${e.prompt}\nURL: ${baseUrl()}/files/${encodeURIComponent(e.file)}\n${e.keep ? 'Ditandai simpan.' : 'Dihapus permanen: ' + e.expiresAt}`)] };
       const buf = await store.readImageFile(e.file);
       return { content: [text(`${e.file}\n${e.client ? 'Klien: ' + e.client + '\n' : ''}Prompt: ${e.prompt}\n${e.keep ? 'Ditandai simpan: tidak dihapus otomatis.' : 'Dihapus permanen: ' + e.expiresAt}`), { type: 'image', data: buf.toString('base64'), mimeType: e.mime }] };
     }),

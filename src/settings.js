@@ -15,6 +15,12 @@ export const defaults = () => ({
   clientMonthlyBudgetIdr: 0,
   approvalThresholdIdr: config.approvalThresholdIdr,
   maxN: config.maxN,
+  // Suara (TTS) dan video. Kosong = Owner belum memilih; tidak ada model yang dipilih otomatis karena ini mengeluarkan uang.
+  defaultSpeechModel: '',
+  defaultVoice: '',
+  defaultVideoModel: '',
+  maxSpeechChars: 4000, // karakter per permintaan suara
+  maxVideoSeconds: 10, // durasi maksimal per video
 });
 
 // [min, max] per kolom. 0 pada batas anggaran = tanpa batas.
@@ -26,6 +32,8 @@ const RULES = {
   clientMonthlyBudgetIdr: [0, 1_000_000_000],
   approvalThresholdIdr: [0, 100_000_000],
   maxN: [1, 10],
+  maxSpeechChars: [50, 20000],
+  maxVideoSeconds: [1, 60],
 };
 
 export function getSync() {
@@ -56,6 +64,23 @@ export async function set(patch) {
       throw err;
     }
     next.defaultModel = String(patch.defaultModel);
+  }
+  for (const key of ['defaultSpeechModel', 'defaultVideoModel']) {
+    if (patch[key] === undefined) continue;
+    if (patch[key] !== '' && !MODEL_RE.test(String(patch[key]))) {
+      const err = new Error(`${key} tidak valid`);
+      err.status = 400;
+      throw err;
+    }
+    next[key] = String(patch[key]);
+  }
+  if (patch.defaultVoice !== undefined) {
+    if (patch.defaultVoice !== '' && !/^[A-Za-z0-9._:-]{1,60}$/.test(String(patch.defaultVoice))) {
+      const err = new Error('defaultVoice tidak valid');
+      err.status = 400;
+      throw err;
+    }
+    next.defaultVoice = String(patch.defaultVoice);
   }
   if (patch.fallbackModels !== undefined) {
     const list = patch.fallbackModels;
