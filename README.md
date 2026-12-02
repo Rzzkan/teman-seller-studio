@@ -96,3 +96,9 @@ docs/SPEC.md    spesifikasi
 - **Style Guide per klien**: parameter `client` di `set_style_guide`, `list_style_guides`, dll. Klien dipilih = hanya Style Guide klien itu yang dipakai (gaya Teman Seller tidak ikut); tiap klien punya satu gaya dasar.
 - **Galeri & biaya per klien**: `generate_image`/`edit_image` menerima `client`; galeri bisa difilter; `list_clients` merekap style, gambar, dan biaya. Batas harian/bulanan per klien diatur Owner di Dashboard > Batas Biaya.
 - **Simpan permanen**: `keep_image` (atau tombol di galeri) mengecualikan gambar dari retensi 7 hari. Arsip jangka panjang tetap di folder Drive klien.
+
+## Gambar referensi produk (MCP)
+
+- `add_reference_image` (image_url https publik atau image_base64, maks 10 MB, PNG/JPEG/WebP) menyimpan referensi ke galeri tanpa biaya dan mengembalikan id.
+- `generate_image` dan `edit_image` menerima `reference_ids`, `reference_urls`, `reference_base64` (maks 4). Dengan referensi, generate berjalan lewat image-to-image (`/images/edits`) agar produk mirip aslinya. Pakai model yang menerima input gambar (cek `list_image_models`).
+- URL hanya https ke host publik (alamat internal ditolak).
