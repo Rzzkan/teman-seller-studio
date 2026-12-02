@@ -653,3 +653,29 @@ test('migrasi: database Style Guide lama (tanpa kolom client) ditingkatkan tanpa
   assert.deepEqual(JSON.parse(rows), [['Dasar Lama', '', 'TEKS-LAMA', true], ['Dasar Lama', 'Klien Baru', 'BEDA', true]]);
   assert.ok(JSON.parse(hist));
 });
+
+// ---- Gambar referensi produk ----
+test('referensi: unggah base64, pakai di generate_image lewat /images/edits, biaya unggah 0', async () => {
+  const call = await mcpClient();
+  const up = await call('add_reference_image', { image_base64: PNG.toString('base64'), title: 'Sepatu Uji' });
+  assert.ok(!up.err, up.text);
+  const id = up.text.match(/Referensi tersimpan: (\w+)/)[1];
+  const before = calls.length;
+  const gen = await call('generate_image', { prompt: 'bayi memakai sepatu ini di teras', reference_ids: [id], model: freeModel(), title: 'Uji Referensi' });
+  assert.ok(!gen.err, gen.text);
+  assert.equal(calls.at(-1).url, '/v1/images/edits');
+  assert.equal(calls.length, before + 1);
+  assert.match(calls.at(-1).body, /name="image"/);
+  const edit = await call('edit_image', { prompt: 'ganti latar', reference_ids: [id], model: freeModel() });
+  assert.ok(!edit.err, edit.text);
+});
+
+test('referensi: URL non-https atau alamat internal ditolak, id ngawur ditolak', async () => {
+  const call = await mcpClient();
+  assert.ok((await call('add_reference_image', { image_url: 'http://example.com/a.png' })).err);
+  assert.ok((await call('add_reference_image', { image_url: 'https://127.0.0.1/a.png' })).err);
+  assert.ok((await call('add_reference_image', { image_url: 'https://[::1]/a.png' })).err);
+  assert.ok((await call('add_reference_image', { image_base64: Buffer.from('bukan gambar').toString('base64') })).err);
+  assert.ok((await call('add_reference_image', {})).err);
+  assert.ok((await call('generate_image', { prompt: 'x y z', reference_ids: ['tidakada'], model: freeModel() })).err);
+});

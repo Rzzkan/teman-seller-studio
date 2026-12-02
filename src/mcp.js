@@ -8,6 +8,7 @@ import { ApprovalRequired } from './service.js';
 import { signedUrl } from './share.js';
 import * as settings from './settings.js';
 import * as styles from './styles.js';
+import * as reference from './reference.js';
 
 const baseUrl = () => config.publicUrl || `http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`;
 const text = (t) => ({ type: 'text', text: t });
@@ -36,6 +37,14 @@ function wrap(fn) {
     }
   };
 }
+
+const refs = {
+  reference_ids: z.array(z.string()).max(4).optional().describe('ID gambar di galeri (mis. dari add_reference_image) yang dipakai sebagai referensi produk agar hasil mirip aslinya.'),
+  reference_urls: z.array(z.string()).max(4).optional().describe('URL https gambar referensi (mis. foto produk Shopee). Hanya host publik.'),
+  reference_base64: z.array(z.string()).max(4).optional().describe('Gambar referensi base64 (PNG/JPEG/WebP).'),
+};
+const hasRefs = (a) => Boolean(a.reference_ids?.length || a.reference_urls?.length || a.reference_base64?.length);
+const loadRefs = (a) => reference.resolveReferences({ ids: a.reference_ids, urls: a.reference_urls, base64: a.reference_base64 });
 
 const common = {
   model: z.string().optional().describe(`ID model gambar. Default ${settings.getSync().defaultModel} (diatur Owner di Dashboard > Konfigurasi). Lihat list_image_models.`),
@@ -76,15 +85,18 @@ export function buildMcpServer() {
         prompt: z.string().min(3).describe('Deskripsi gambar.'),
         background: z.enum(['transparent', 'opaque', 'auto']).optional(),
         use_style_guide: z.boolean().optional().describe('Tambahkan Style Guide Teman Seller ke prompt (default true).'),
+        ...refs,
         ...common,
       },
     },
-    wrap(async (a) =>
-      result(
-        await service.generateImages({ ...a, useStyle: a.use_style_guide ?? true, source: 'mcp' }),
-        a.return_images ?? true,
-      ),
-    ),
+    wrap(async (a) => {
+      // Dengan gambar referensi, generate berjalan lewat image-to-image (edits) agar produk tetap mirip aslinya.
+      if (hasRefs(a)) {
+        const sources = await loadRefs(a);
+        return result(await service.editImages({ ...a, sources, useStyle: a.use_style_guide ?? true, source: 'mcp' }), a.return_images ?? true);
+      }
+      return result(await service.generateImages({ ...a, useStyle: a.use_style_guide ?? true, source: 'mcp' }), a.return_images ?? true);
+    }),
   );
 
   server.registerTool(
@@ -96,11 +108,16 @@ export function buildMcpServer() {
         source_id: z.string().optional().describe('ID gambar di galeri.'),
         image_base64: z.string().optional().describe('Gambar sumber base64 (PNG/JPEG/WebP) jika bukan dari galeri.'),
         quality: z.enum(['low', 'medium', 'high', 'auto']).optional(),
+        ...refs,
         ...common,
       },
     },
     wrap(async (a) => {
       let source;
+      if (!a.source_id && !a.image_base64 && hasRefs(a)) {
+        const sources = await loadRefs(a);
+        return result(await service.editImages({ ...a, sources, source: 'mcp' }), a.return_images ?? true);
+      }
       if (a.source_id) {
         const e = await store.getImage(a.source_id);
         if (!e) throw new Error(`source_id ${a.source_id} tidak ada di galeri`);
@@ -109,7 +126,28 @@ export function buildMcpServer() {
         const buffer = Buffer.from(a.image_base64.replace(/^data:[^,]+,/, ''), 'base64');
         source = { buffer, mime: kenari.detectMime(buffer) };
       } else throw new Error('Isi source_id atau image_base64');
-      return result(await service.editImages({ ...a, sources: [source], source: 'mcp' }), a.return_images ?? true);
+      const extra = hasRefs(a) ? await loadRefs(a) : [];
+      return result(await service.editImages({ ...a, sources: [source, ...extra], source: 'mcp' }), a.return_images ?? true);
+    }),
+  );
+
+  server.registerTool(
+    'add_reference_image',
+    {
+      description: 'Unggah gambar referensi (mis. foto produk asli dari Shopee) ke galeri tanpa biaya. Isi image_url (https publik) ATAU image_base64. Hasilnya berupa id yang dipakai di reference_ids pada generate_image/edit_image agar foto yang dibuat mirip produk aslinya. Disimpan ikut masa simpan 7 hari (bisa di-keep).',
+      inputSchema: {
+        image_url: z.string().optional().describe('URL https gambar publik.'),
+        image_base64: z.string().optional().describe('Gambar base64 (PNG/JPEG/WebP), maks 10 MB.'),
+        title: z.string().optional().describe('Nama singkat, mis. "Sepatu Canvas Pink Flower".'),
+        client: z.string().max(60).optional(),
+        role: z.string().optional(),
+      },
+    },
+    wrap(async ({ image_url, image_base64, title, client, role }) => {
+      if (!image_url === !image_base64) throw new Error('Isi tepat satu: image_url atau image_base64');
+      const image = image_url ? await reference.fromUrl(image_url) : reference.fromBase64(image_base64);
+      const e = await reference.saveReference({ image, title, role, client: styles.normClient(client) });
+      return { content: [text(`Referensi tersimpan: ${e.id} | ${e.file}\nPakai di generate_image/edit_image: reference_ids=["${e.id}"].`), { type: 'image', data: image.buffer.toString('base64'), mimeType: image.mime }] };
     }),
   );
 
