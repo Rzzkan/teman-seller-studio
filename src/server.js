@@ -5,7 +5,8 @@ import { config } from './config.js';
 import * as store from './store.js';
 import * as service from './service.js';
 import * as kenari from './kenari.js';
-import { buildMcpServer } from './mcp.js';
+import * as speech from './speech.js';
+import { buildFullMcpServer } from './mcp-speech.js';
 import { ApprovalRequired } from './service.js';
 import { detectMime } from './kenari.js';
 import { verify, signedUrl } from './share.js';
@@ -184,6 +185,31 @@ export function createApp() {
   api.put('/gallery/:id/keep', async (req, res, next) => {
     try { const e = await store.setKeep(req.params.id, req.body?.keep !== false); e ? res.json(e) : res.status(404).json({ error: 'Gambar tidak ada atau sudah dihapus' }); } catch (e) { next(e); }
   });
+
+  // ---- Suara (text-to-speech) lewat kenari ----
+  api.get('/speech/models', async (req, res, next) => {
+    try { res.json(await speech.listSpeechModels({ force: req.query.refresh === '1' })); } catch (e) { next(e); }
+  });
+  api.get('/speech/estimate', async (req, res, next) => {
+    try { res.json(await speech.estimateSpeech({ model: req.query.model, chars: req.query.chars, text: req.query.text, client: req.query.client })); } catch (e) { next(e); }
+  });
+  api.post('/speech', async (req, res, next) => {
+    try { res.json(await speech.generateSpeech({ ...req.body, source: 'web' })); } catch (e) { next(e); }
+  });
+  api.get('/audio', async (req, res, next) => {
+    try { res.json(await speech.listAudio({ limit: Number(req.query.limit) || 30, query: req.query.q, client: req.query.client === undefined ? undefined : req.query.client === '-' ? '' : String(req.query.client) })); } catch (e) { next(e); }
+  });
+  api.put('/audio/:id/keep', async (req, res, next) => {
+    try { const e = await speech.setKeepAudio(req.params.id, req.body?.keep !== false); e ? res.json(e) : res.status(404).json({ error: 'Audio tidak ada atau sudah dihapus' }); } catch (e) { next(e); }
+  });
+  api.post('/audio/share', async (req, res, next) => {
+    try {
+      const e = await speech.getAudio(req.body?.id);
+      if (!e) return res.status(404).json({ error: 'Audio tidak ada atau sudah dihapus' });
+      res.json(await signedUrl(e, { ttlMinutes: Number(req.body?.ttlMinutes) || 60 }));
+    } catch (e) { e.status = e.status || 400; next(e); }
+  });
+
   api.get('/styles', (_req, res) => res.json({ styles: styles.list(), clients: styles.clients(), pillars: styles.PILLAR_DRAFTS.map(([n]) => n) }));
   api.post('/styles/seed-pillars', (_req, res, next) => { try { res.json(styles.seedPillars()); } catch (e) { next(e); } });
   api.post('/styles', (req, res, next) => { try { res.status(201).json(styles.create(req.body || {})); } catch (e) { next(e); } });
@@ -196,20 +222,26 @@ export function createApp() {
     if (config.accessToken && !req.headers.authorization && req.query.token) req.headers.authorization = `Bearer ${req.query.token}`;
     auth(req, res, () => res.sendFile(store.imagePath(req.params.file), (err) => err && !res.headersSent && res.status(404).end()));
   });
+  // File audio: perlindungan sama; tag <audio> di browser memakai ?token=.
+  app.get('/audio-files/:file', (req, res, next) => {
+    if (config.accessToken && !req.headers.authorization && req.query.token) req.headers.authorization = `Bearer ${req.query.token}`;
+    auth(req, res, () => res.sendFile(speech.audioPath(req.params.file), (err) => err && !res.headersSent && res.status(404).end()));
+  });
 
   // Tautan publik bertanda tangan + kedaluwarsa (untuk Social Hub). Tidak memakai token, hanya tanda tangan.
   app.get('/p/:name', async (req, res) => {
     const id = req.params.name.split('.')[0];
     if (!(await verify(id, req.query.exp, req.query.sig))) return res.status(403).type('text').send('Tautan tidak valid atau sudah kedaluwarsa');
-    const entry = await store.getImage(id);
-    if (!entry) return res.status(404).type('text').send('Gambar sudah dihapus (masa simpan habis)');
+    const image = await store.getImage(id);
+    const entry = image || (await speech.getAudio(id));
+    if (!entry) return res.status(404).type('text').send('File sudah dihapus (masa simpan habis)');
     res.set('Cache-Control', 'private, max-age=300').type(entry.mime);
-    res.sendFile(store.imagePath(entry.file), (err) => err && !res.headersSent && res.status(404).end());
+    res.sendFile(image ? store.imagePath(entry.file) : speech.audioPath(entry.file), (err) => err && !res.headersSent && res.status(404).end());
   });
 
   // MCP lewat Streamable HTTP (stateless): hubungkan dari Claude Code / klien MCP remote.
   const mcpHandler = async (req, res) => {
-    const server = buildMcpServer();
+    const server = buildFullMcpServer();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => { transport.close(); server.close(); });
     try {
@@ -244,6 +276,7 @@ export function createApp() {
 if (process.argv[1] === import.meta.filename) {
   await store.init();
   store.startSweeper();
+  speech.startSweeper();
   if (config.host !== '127.0.0.1' && config.host !== 'localhost') {
     const missing = [];
     if (!config.accessToken) missing.push('ACCESS_TOKEN (untuk Claude/MCP)');
