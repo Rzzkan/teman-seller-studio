@@ -1,6 +1,8 @@
+import { initVoice, loadVoice } from './voice.js';
+
 const $ = (s) => document.querySelector(s);
 const SIZES = [['Feed 4:5', '1024x1280'], ['Persegi', '1024x1024'], ['Story 9:16', '1024x1792'], ['Thumbnail 16:9', '1792x1024']];
-const TITLES = { dash: 'Dashboard', gen: 'Generate', edit: 'Edit gambar', gal: 'Galeri', config: 'Konfigurasi', budget: 'Batas Biaya', style: 'Style Guide', mcp: 'Koneksi MCP' };
+const TITLES = { dash: 'Dashboard', gen: 'Generate', edit: 'Edit gambar', gal: 'Galeri', voice: 'Suara', config: 'Konfigurasi', budget: 'Batas Biaya', style: 'Style Guide', mcp: 'Koneksi MCP' };
 const OK = 'mt-3 text-sm text-success', ERR = 'mt-3 text-sm text-danger', PLAIN = 'mt-3 text-sm';
 let cfg, models = [], editSource = null, current = null;
 
@@ -44,6 +46,7 @@ function route() {
   if (page === 'budget') loadBudget();
   if (page === 'config') loadConfig();
   if (page === 'style') loadStyles();
+  if (page === 'voice') loadVoice();
 }
 
 /* ---------- galeri: grid gambar + nama file + URL ---------- */
@@ -460,6 +463,7 @@ async function init() {
   $('#q').oninput = () => loadGallery();
   $('#gal-client').onchange = () => loadGallery();
   initStyles();
+  initVoice({ api, copy, rp, tq, refreshConfig });
   { const r = await api('/styles'); styleList = r.styles; clientList = r.clients; fillClientSelects(); fillStylePickers(); }
 
   $('#budget-form').onsubmit = async (ev) => {

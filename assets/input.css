@@ -10,3 +10,5 @@
   .nav-link { @apply flex items-center gap-3 rounded-lg px-4 py-2.5 text-sm font-medium text-[#DEE4EE] transition hover:bg-[#333A48]; }
   .nav-link.active { @apply bg-[#333A48] text-white; }
 }
+/* atribut hidden harus menang atas kelas flex/inline-flex */
+[hidden] { display: none !important; }

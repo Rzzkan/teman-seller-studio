@@ -12,6 +12,7 @@ import { ApprovalRequired } from './service.js';
 import * as settings from './settings.js';
 import * as store from './store.js';
 import * as styles from './styles.js';
+import * as voices from './voices.js';
 import * as log from './log.js';
 
 export const DEFAULT_TTS_MODEL = process.env.DEFAULT_TTS_MODEL || 'gemini-3-8-flash-lite-tts';
@@ -132,15 +133,34 @@ export async function listSpeechModels({ force = false } = {}) {
 const remain = (limit, spent) => (limit > 0 ? Math.max(0, limit - spent) : null);
 const charCount = (text) => [...String(text || '')].length;
 
-export async function estimateSpeech({ text = '', chars, model, client = '' }) {
+// Gabungkan karakter suara (preset) dengan isian langsung; isian langsung selalu menang.
+function applyPreset({ preset, model, voice, instruction, client }) {
+  client = styles.normClient(client);
+  const p = preset ? voices.resolve(preset, client) : null;
+  if (p) {
+    client ||= p.client;
+    if (!model || model === p.model) {
+      model = p.model;
+      voice ||= p.voice || undefined;
+    }
+    instruction ??= p.instruction;
+  }
+  return { model: model || DEFAULT_TTS_MODEL, voice, instruction: voices.cleanInstruction(instruction), client, presetName: p?.name || null };
+}
+// kenari tidak punya field instruksi: arahan cara baca ditulis di depan teks (ikut dihitung biayanya).
+const withInstruction = (instruction, text) => (instruction && text ? `${instruction}: ${text}` : text);
+
+export async function estimateSpeech(args) {
   const st = await settings.get();
-  model ||= DEFAULT_TTS_MODEL;
+  const { model, instruction, client } = applyPreset(args);
+  const { text = '', chars } = args;
   const m = (await listSpeechModels()).find((x) => x.id === model);
   if (!m) throw new Error(`Model suara "${model}" tidak ditemukan. Pakai list_speech_models untuk melihat daftar.`);
-  const n = chars !== undefined ? Math.max(0, Math.floor(Number(chars) || 0)) : charCount(text);
+  const extra = instruction ? charCount(instruction) + 2 : 0;
+  const n = chars !== undefined && chars !== '' ? Math.max(0, Math.floor(Number(chars) || 0)) + extra : charCount(withInstruction(instruction, String(text || '').trim()));
   const totalIdr = m.pricePer1kCharsIdr === null ? null : Math.ceil((m.pricePer1kCharsIdr * n) / 1000);
   const u = await store.usage();
-  const cl = styles.normClient(client);
+  const cl = client;
   const cu = cl ? await store.usage(cl) : null;
   return {
     client: cl || null,
@@ -233,7 +253,9 @@ function saveAudio({ audio, meta }) {
       voice: meta.voice || null,
       format: meta.format,
       text: meta.text,
-      chars: charCount(meta.text),
+      chars: meta.chars ?? charCount(meta.text),
+      preset: meta.preset || null,
+      instruction: meta.instruction || null,
       durationSec: audio.mime === 'audio/wav' ? wavSeconds(audio.buffer) : null,
       title: meta.title || null,
       source: meta.source || 'web',
@@ -250,16 +272,17 @@ function saveAudio({ audio, meta }) {
   });
 }
 
-export async function generateSpeech({ text, model, voice, format, title, role, client = '', keep = false, approved = false, source = 'web' }) {
+export async function generateSpeech({ text, preset, instruction, model, voice, format, title, role, client = '', keep = false, approved = false, source = 'web' }) {
   text = String(text || '').trim();
   if (!text) {
     const e = new Error('text wajib diisi');
     e.status = 400;
     throw e;
   }
-  model ||= DEFAULT_TTS_MODEL;
-  client = styles.normClient(client);
-  const est = await estimateSpeech({ text, model, client });
+  let presetName;
+  ({ model, voice, instruction, client, presetName } = applyPreset({ preset, model, voice, instruction, client }));
+  const input = withInstruction(instruction, text);
+  const est = await estimateSpeech({ text, instruction, model, client });
   const m = (await listSpeechModels()).find((x) => x.id === model);
   if (m.maxInputChars && est.chars > m.maxInputChars) {
     const e = new Error(`Teks terlalu panjang: ${est.chars} karakter, maksimal ${m.maxInputChars} untuk ${model}. Pecah per kalimat atau per adegan.`);
@@ -282,14 +305,14 @@ export async function generateSpeech({ text, model, voice, format, title, role, 
   const t0 = Date.now();
   let audio;
   try {
-    audio = await callSpeech({ model, input: text, voice, format });
+    audio = await callSpeech({ model, input, voice, format });
   } catch (e) {
     try { log.record({ kind: 'speech', source, model, status: 'error', ms: Date.now() - t0, code: e.code, httpStatus: e.status, message: e.message }); } catch { /* log best-effort */ }
     throw e; // gagal dari kenari tidak dicatat sebagai biaya
   }
   try { log.record({ kind: 'speech', source, model, status: 'ok', ms: Date.now() - t0, chars: est.chars }); } catch { /* log best-effort */ }
   const costIdr = est.totalIdr ?? 0;
-  const entry = await saveAudio({ audio, meta: { text, model, voice, format, title, role, source, client, keep, costIdr } });
+  const entry = await saveAudio({ audio, meta: { text, model, voice, format, title, role, source, client, keep, costIdr, chars: est.chars, preset: presetName, instruction } });
   return { audio: entry, costIdr, estimate: est };
 }
 
