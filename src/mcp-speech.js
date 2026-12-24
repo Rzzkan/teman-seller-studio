@@ -6,6 +6,7 @@ import { buildMcpServer } from './mcp.js';
 import { ApprovalRequired } from './service.js';
 import { signedUrl } from './share.js';
 import * as speech from './speech.js';
+import * as voices from './voices.js';
 
 const baseUrl = () => config.publicUrl || `http://${config.host === '0.0.0.0' ? 'localhost' : config.host}:${config.port}`;
 const text = (t) => ({ type: 'text', text: t });
@@ -36,8 +37,8 @@ export function registerSpeechTools(server) {
 
   server.registerTool(
     'estimate_speech_cost',
-    { description: 'Hitung estimasi biaya suara + sisa budget sebelum generate_speech. Tidak mengeluarkan uang.', inputSchema: { text: z.string().optional().describe('Teks yang akan diucapkan (dihitung jumlah karakternya).'), chars: z.number().int().min(0).optional().describe('Atau isi jumlah karakter langsung.'), model: z.string().optional(), client: z.string().max(60).optional() } },
-    wrap(async ({ text: t, chars, model, client }) => ({ content: [text(JSON.stringify(await speech.estimateSpeech({ text: t, chars, model, client }), null, 2))] })),
+    { description: 'Hitung estimasi biaya suara + sisa budget sebelum generate_speech. Tidak mengeluarkan uang.', inputSchema: { text: z.string().optional().describe('Teks yang akan diucapkan (dihitung jumlah karakternya).'), chars: z.number().int().min(0).optional().describe('Atau isi jumlah karakter langsung.'), model: z.string().optional(), client: z.string().max(60).optional(), preset: z.string().optional().describe('Nama atau id karakter suara.'), instruction: z.string().max(500).optional() } },
+    wrap(async (a) => ({ content: [text(JSON.stringify(await speech.estimateSpeech(a), null, 2))] })),
   );
 
   server.registerTool(
@@ -47,6 +48,8 @@ export function registerSpeechTools(server) {
         'Ubah teks (naskah dubbing/voice over) menjadi suara lewat kenari.id. Hasil disimpan di Studio (sementara 7 hari kecuali keep=true). Mengeluarkan uang: jika biaya melewati ambang, butuh persetujuan Owner (approved=true). Naskah panjang: pecah per adegan (batas karakter per model, lihat list_speech_models).',
       inputSchema: {
         text: z.string().min(1).describe('Teks yang diucapkan, bahasa Indonesia. Tulis angka dan Rp dalam kata agar terbaca benar (mis. "dua puluh satu ribu lima ratus rupiah").'),
+        preset: z.string().optional().describe('Nama atau id karakter suara tersimpan (lihat list_voice_presets). Mengisi model, suara, dan arahan.'),
+        instruction: z.string().max(500).optional().describe('Arahan cara baca, ditulis di depan teks (ikut dihitung biayanya). Contoh: "Bacakan santai dan hangat".'),
         model: z.string().optional().describe(`ID model suara. Default ${speech.DEFAULT_TTS_MODEL}. Lihat list_speech_models.`),
         voice: z.string().optional().describe('Nama suara sesuai model (mis. Kore, Puck untuk Gemini TTS). Kosong = default.'),
         format: z.string().optional().describe('wav, mp3, opus, aac, atau flac sesuai dukungan model.'),
@@ -67,6 +70,27 @@ export function registerSpeechTools(server) {
         content.push({ type: 'audio', data: buf.toString('base64'), mimeType: e.mime });
       }
       return { content };
+    }),
+  );
+
+  server.registerTool(
+    'list_voice_presets',
+    { description: 'Daftar karakter suara tersimpan (preset model + suara + arahan cara baca). Pakai namanya di parameter preset pada generate_speech.', inputSchema: { client: z.string().max(60).optional().describe('Filter satu klien. Isi "-" untuk hanya milik Teman Seller sendiri.') } },
+    wrap(async ({ client }) => {
+      const items = voices.list(client === undefined ? undefined : client === '-' ? '' : client);
+      return { content: [text(items.length ? items.map((p) => `${p.name}${p.isDefault ? ' (default)' : ''} | ${p.client ? 'klien: ' + p.client : 'Teman Seller'} | ${p.model}/${p.voice || 'bawaan'} | ${p.instruction || '(tanpa arahan)'} | id: ${p.id}`).join('\n') : 'Belum ada karakter suara.')] };
+    }),
+  );
+
+  server.registerTool(
+    'save_voice_preset',
+    {
+      description: 'Simpan karakter suara baru, atau ubah yang sudah ada jika id diisi. Tidak mengeluarkan uang.',
+      inputSchema: { id: z.string().optional(), name: z.string().max(60).optional(), model: z.string().optional(), voice: z.string().optional(), instruction: z.string().max(500).optional(), notes: z.string().max(500).optional(), client: z.string().max(60).optional().describe('Hanya saat membuat baru.'), isDefault: z.boolean().optional() },
+    },
+    wrap(async ({ id, ...a }) => {
+      const p = id ? voices.update(id, a, 'claude') : voices.create({ model: speech.DEFAULT_TTS_MODEL, ...a }, 'claude');
+      return { content: [text(`Tersimpan: ${p.name} (${p.model}/${p.voice || 'bawaan'}) id: ${p.id}`)] };
     }),
   );
 

@@ -27,3 +27,10 @@ Ganti model bawaan lewat env `DEFAULT_TTS_MODEL` (opsional).
 
 ## Tips naskah
 Tulis angka dan "Rp" dalam kata ("dua puluh satu ribu lima ratus rupiah") supaya terbaca benar. Pecah naskah panjang per adegan; satu file per adegan memudahkan penyelarasan dengan video.
+
+## Menu "Suara" (web) dan Karakter Suara
+Menu **Suara** di dashboard: buat voice over, simpan **karakter suara** (model + suara dasar + arahan cara baca + catatan, per klien, satu default per klien), buat contoh suara, dan lihat riwayat.
+- Disimpan di tabel `voice_presets` (`data/studio.db`, ikut volume `./data`). Hapus = hapus lunak.
+- kenari tidak menyediakan cloning suara. Arahan cara baca ditulis di depan teks sesuai dokumentasi kenari, jadi **ikut dihitung sebagai karakter berbayar**.
+- Karakter milik satu klien tidak bisa dipakai untuk klien lain.
+- MCP: `list_voice_presets`, `save_voice_preset`, serta parameter `preset` / `instruction` pada `generate_speech` dan `estimate_speech_cost`.

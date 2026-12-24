@@ -14,6 +14,7 @@ import * as settings from './settings.js';
 import * as secrets from './secrets.js';
 import * as log from './log.js';
 import * as styles from './styles.js';
+import * as voices from './voices.js';
 import { COOKIE, loginEnabled, safeEqual, checkCredentials, makeToken, readToken, parseCookies, setCookie, clearCookie } from './auth.js';
 
 const fails = new Map(); // ip -> { n, until } : pembatas percobaan login
@@ -191,7 +192,28 @@ export function createApp() {
     try { res.json(await speech.listSpeechModels({ force: req.query.refresh === '1' })); } catch (e) { next(e); }
   });
   api.get('/speech/estimate', async (req, res, next) => {
-    try { res.json(await speech.estimateSpeech({ model: req.query.model, chars: req.query.chars, text: req.query.text, client: req.query.client })); } catch (e) { next(e); }
+    try { const q = req.query; res.json(await speech.estimateSpeech({ model: q.model, chars: q.chars, text: q.text, client: q.client, preset: q.preset, instruction: q.instruction })); } catch (e) { next(e); }
+  });
+
+  // ---- Karakter suara (preset tersimpan) ----
+  api.get('/voices', async (_req, res, next) => {
+    try {
+      const presets = await Promise.all(voices.list().map(async (p) => ({ ...p, sample: p.sampleAudioId ? await speech.getAudio(p.sampleAudioId) : null })));
+      res.json({ presets, clients: [...new Set([...styles.clients(), ...voices.clients()])].sort((a, b) => a.localeCompare(b)) });
+    } catch (e) { next(e); }
+  });
+  api.post('/voices/seed', (_req, res, next) => { try { res.json(voices.seed(speech.DEFAULT_TTS_MODEL)); } catch (e) { next(e); } });
+  api.post('/voices', (req, res, next) => { try { res.status(201).json(voices.create(req.body || {})); } catch (e) { next(e); } });
+  api.put('/voices/:id', (req, res, next) => { try { res.json(voices.update(req.params.id, req.body || {})); } catch (e) { next(e); } });
+  api.delete('/voices/:id', (req, res, next) => { try { voices.remove(req.params.id); res.json({ ok: true }); } catch (e) { next(e); } });
+  // Contoh suara: dibuat sekali, disimpan, dan diputar ulang tanpa biaya.
+  api.post('/voices/:id/sample', async (req, res, next) => {
+    try {
+      const p = voices.resolve(req.params.id);
+      const r = await speech.generateSpeech({ preset: p.id, text: 'Halo, ini contoh suara saya. Kita bikin konten yang santai, jelas, dan enak didengar ya.', title: `Contoh ${p.name}`, keep: true, approved: req.body?.approved === true, source: 'web' });
+      if (p.sampleAudioId) await speech.setKeepAudio(p.sampleAudioId, false);
+      res.json({ preset: voices.setSample(p.id, r.audio.id), audio: r.audio, costIdr: r.costIdr });
+    } catch (e) { next(e); }
   });
   api.post('/speech', async (req, res, next) => {
     try { res.json(await speech.generateSpeech({ ...req.body, source: 'web' })); } catch (e) { next(e); }

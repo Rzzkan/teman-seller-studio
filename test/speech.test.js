@@ -159,3 +159,32 @@ test('suara: sweep menghapus yang kedaluwarsa, yang ditandai simpan tetap ada', 
   assert.equal(await speech.getAudio(other.id), null);
   assert.ok(!existsSync(speech.audioPath(other.file)));
 });
+
+test('karakter suara: simpan, pakai di generate (arahan di depan teks), terisolasi per klien', async () => {
+  const seeded = await (await post('/api/voices/seed', {})).json();
+  assert.equal(seeded.added.length, 5);
+  const res = await post('/api/voices', { name: 'Ramah', client: 'Toko A', model: 'gemini-3-8-flash-lite-tts', voice: 'Puck', instruction: 'Bacakan ramah:', isDefault: true });
+  assert.equal(res.status, 201);
+  const preset = await res.json();
+  assert.equal(preset.instruction, 'Bacakan ramah');
+  assert.equal((await post('/api/voices', { name: 'ramah', client: 'Toko A', model: 'x' })).status, 400, 'nama unik per klien');
+
+  const g = await (await post('/api/speech', { preset: preset.id, text: 'Halo kak' })).json();
+  assert.equal(g.audio.voice, 'Puck');
+  assert.equal(g.audio.client, 'Toko A');
+  assert.equal(g.audio.preset, 'Ramah');
+  assert.equal(g.audio.text, 'Halo kak');
+  assert.equal(g.audio.chars, 'Bacakan ramah: Halo kak'.length, 'arahan ikut dihitung');
+  assert.match(JSON.stringify(calls.at(-1)), /Bacakan ramah: Halo kak/);
+
+  assert.equal((await post('/api/speech', { preset: preset.id, client: 'Toko B', text: 'halo' })).status, 400);
+
+  const s = await (await post(`/api/voices/${preset.id}/sample`, {})).json();
+  assert.ok(s.audio.keep);
+  const all = await (await fetch(appBase + '/api/voices', { headers: H })).json();
+  assert.equal(all.presets.find((p) => p.id === preset.id).sample.id, s.audio.id);
+  assert.ok(all.clients.includes('Toko A'));
+
+  assert.equal((await fetch(`${appBase}/api/voices/${preset.id}`, { method: 'DELETE', headers: H })).status, 200);
+  assert.equal((await post('/api/speech', { preset: preset.id, text: 'halo' })).status, 404);
+});
